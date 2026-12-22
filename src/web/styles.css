@@ -158,7 +158,8 @@ small { font-size: 0.8rem; }
 .topbar .mark-bg { fill: var(--accent); }
 .topbar .mark-fg { stroke: var(--accent-ink); }
 .topbar .mark-ac { fill: var(--chrome); }
-.topbar-tools { display: flex; align-items: center; gap: 0.5rem; }
+.topbar-tools { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.topbar-row > .brand { flex: none; }
 .topbar .btn.ghost { color: var(--chrome-ink); }
 .topbar .btn.ghost:hover { background: var(--chrome-2); }
 .who { display: flex; align-items: center; gap: 0.5rem; color: var(--chrome-ink); text-decoration: none; padding: 0.2rem 0.4rem; border-radius: var(--radius); }
@@ -172,7 +173,7 @@ small { font-size: 0.8rem; }
 .tabs a:hover { color: var(--chrome-ink); }
 .tabs a[aria-current="page"] { color: var(--chrome-ink); border-bottom-color: var(--accent); }
 .tabs .icon { width: 16px; height: 16px; }
-.sync-chip { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.65rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; text-decoration: none; border: 1px solid #3c464c; color: var(--chrome-ink); }
+.sync-chip { min-width: 0; display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.65rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; text-decoration: none; border: 1px solid #3c464c; color: var(--chrome-ink); }
 .sync-chip .icon { width: 15px; height: 15px; }
 .sync-chip.ok .icon { color: #6fd391; }
 .sync-chip.warn { border-color: #f0b000; }
@@ -211,7 +212,7 @@ small { font-size: 0.8rem; }
 
 /* KPIs */
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-.kpi { background: var(--surface); padding: 0.95rem 1.1rem; display: grid; gap: 0.2rem; border-top: 3px solid transparent; }
+.kpi { min-width: 0; overflow-wrap: anywhere; background: var(--surface); padding: 0.95rem 1.1rem; display: grid; gap: 0.2rem; border-top: 3px solid transparent; }
 .kpi:first-child { border-top-color: var(--accent); }
 .kpi span { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-2); font-weight: 600; }
 .kpi strong { font-size: 1.45rem; letter-spacing: -0.02em; }
@@ -383,7 +384,10 @@ dialog.modal[open] { animation: rise 0.18s ease-out; }
   .kpis { grid-template-columns: 1fr 1fr; }
   .kpi strong { font-size: 1.2rem; }
   .topbar .brand small, .topbar .switch { display: none; }
-  .topbar-row { padding-inline: 0.75rem; }
+  .topbar-row { padding-inline: 0.75rem; gap: 0.5rem; }
+  .topbar-tools { gap: 0.25rem; }
+  .sync-chip span { max-width: 7.5rem; }
+  .kpi { padding: 0.8rem; }
   .line { flex-wrap: wrap; }
   .line .grow { flex-basis: 100%; }
   .line .qty, .line .cost { flex: 1; width: auto; }
