@@ -1,5 +1,7 @@
 # StockPilot
 
+[![CI](https://github.com/medamine004/stockpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/medamine004/stockpilot/actions/workflows/ci.yml) · [Architecture diagram](docs/ARCHITECTURE.md)
+
 Inventory for a small business with a warehouse and shops: stock per location, transfers, suppliers and purchase orders, barcode lookup, reorder suggestions and analytics. Every device keeps working without a network and syncs when it comes back; the server re-checks every change, so two tills cannot sell the same last units.
 
 **Live demo:** https://medamine004.github.io/stockpilot/  
