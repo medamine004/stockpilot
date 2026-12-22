@@ -49,10 +49,16 @@ export function SyncPage() {
           <h2>This device</h2>
           <dl className="kv">
             <div><dt>Device ID</dt><dd className="mono">{replica.deviceId}</dd></div>
-            <div><dt>Status</dt><dd>{online ? { idle: "Ready", syncing: "Syncing…", offline: "Offline", error: "Last sync failed", signed_out: "Signed out" }[replica.status] : "Offline (simulated)"}</dd></div>
+            <div><dt>Status</dt><dd>{online ? { idle: "Ready", syncing: "Syncing…", offline: "Offline", error: "Last sync failed", signed_out: "Session ended" }[replica.status] : "Offline (simulated)"}</dd></div>
             <div><dt>Last sync</dt><dd>{ago(replica.lastSyncAt)}</dd></div>
             <div><dt>Waiting</dt><dd className="num">{qty(replica.outbox.length)}</dd></div>
           </dl>
+          {replica.status === "signed_out" && (
+            <div className="alert err" role="alert"><Icon name="lock" /><div>Your session has ended, so nothing can sync. <a href="#/login">Sign in again</a>; changes waiting on this device are kept.</div></div>
+          )}
+          {replica.status === "error" && replica.lastError && (
+            <div className="alert err" role="alert"><Icon name="alert" /><div><strong>Last sync failed:</strong> {replica.lastError} Changes stay on this device and are retried automatically.</div></div>
+          )}
           {backend.mode === "demo" && (
             <label className="check"><input type="checkbox" checked={!online} onChange={(e) => setOnline(!e.target.checked)} />Simulate no network on this device</label>
           )}

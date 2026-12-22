@@ -233,6 +233,7 @@ export function validatePurchaseOrder(input: InputOf<"purchaseOrder">): InputOf<
   if (lines.length === 0 || lines.length > 50) throw new RuleError("invalid_lines", "Add between 1 and 50 lines.", "lines");
   const seen = new Set<string>();
   const clean = lines.map((l) => {
+    if (!l || typeof l !== "object" || typeof l.productId !== "string") throw new RuleError("invalid_lines", "Every line needs a product.", "lines");
     const qty = Number(l.qty);
     const unitCostMinor = Number(l.unitCostMinor);
     if (!l.productId) throw new RuleError("invalid_lines", "Every line needs a product.", "lines");

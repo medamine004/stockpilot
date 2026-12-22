@@ -42,13 +42,14 @@ function SyncChip() {
   const conflicts = replica.conflicts.length;
   let text: string;
   let tone = "ok";
-  if (replica.status === "syncing") text = "Syncing…";
+  if (replica.status === "signed_out") { text = waiting ? `Session ended · ${waiting} waiting` : "Session ended"; tone = "err"; }
+  else if (replica.status === "syncing") text = "Syncing…";
   else if (!online || replica.status === "offline") { text = waiting ? `Offline · ${waiting} waiting` : "Offline"; tone = "warn"; }
   else if (replica.status === "error") { text = "Sync failed"; tone = "err"; }
   else if (waiting) { text = `${waiting} waiting`; tone = "warn"; }
   else text = `Synced ${ago(replica.lastSyncAt)}`;
   return (
-    <a className={`sync-chip ${tone}`} href="#/app/sync">
+    <a className={`sync-chip ${tone}`} href={replica.status === "signed_out" ? "#/login" : "#/app/sync"}>
       <Icon name={tone === "warn" && (!online || replica.status === "offline") ? "wifiOff" : "sync"} />
       <span>{text}</span>
       {conflicts > 0 && <b className="count" aria-label={`${conflicts} rejected changes`}>{conflicts}</b>}

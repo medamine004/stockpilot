@@ -52,7 +52,10 @@ export function App({ backend: given }: { backend?: Backend }) {
     let pending: ReturnType<typeof setTimeout> | undefined;
     let last = r.outbox.length;
     const off = r.subscribe(() => {
-      if (r.outbox.length > last && r.status !== "syncing") { clearTimeout(pending); pending = setTimeout(() => void r.sync(), 400); }
+      // New local change, or changes made while the last sync was running (that sync did not send them).
+      const grew = r.outbox.length > last && r.status !== "syncing";
+      const leftOver = r.status === "idle" && r.outbox.length > 0;
+      if (grew || leftOver) { clearTimeout(pending); pending = setTimeout(() => void r.sync(), 400); }
       last = r.outbox.length;
     });
     const back = () => void r.sync();

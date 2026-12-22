@@ -47,6 +47,7 @@ export class SyncEngine {
   }
 
   push(req: PushRequest, actor: Actor): PushResponse {
+    if (!req || typeof req !== "object") throw new RuleError("invalid_body", "Expected a push request.");
     if (!ID_RE.test(req.deviceId ?? "")) throw new RuleError("invalid_device", "Invalid device id.");
     if (!Array.isArray(req.ops) || req.ops.length > 200) throw new RuleError("invalid_ops", "Send between 0 and 200 operations.");
     // Each op is its own transaction: one rejected op must not block the rest of the queue.
@@ -80,7 +81,11 @@ export class SyncEngine {
       });
     } catch (e) {
       if (e instanceof RuleError) return { opId, status: "rejected", code: e.code, message: e.message };
-      throw e;
+      // A bug or a malformed op the rules did not foresee. The transaction rolled back, so nothing was applied.
+      // Refuse this op visibly instead of failing the whole request: otherwise the device would resend it
+      // forever and its later changes could never sync.
+      console.error(`[sync] op ${opId} failed:`, e);
+      return { opId, status: "rejected", code: "internal_error", message: "The server could not process this change because of an internal error. It was not applied." };
     }
   }
 
