@@ -91,6 +91,31 @@ describe("StockPilot app", () => {
     expect(screen.queryByText("Not synced")).not.toBeInTheDocument();
   });
 
+  it("says so when a requested sync fails, and shows the refusal reason from the server", async () => {
+    const user = await signIn("manager");
+    await synced();
+    await user.click(screen.getByRole("switch", { name: /Online/ }));
+    go("/app/sync");
+    await user.click(await screen.findByRole("button", { name: "Sync now" }));
+    expect(await screen.findByText("No connection to the server.")).toBeInTheDocument();
+    expect(screen.queryByText(/synced\.$/)).not.toBeInTheDocument();
+    // Two devices oversell offline: the refusal is listed with the server's reason, not hidden.
+    await user.click(screen.getByRole("switch", { name: /Offline/ }));
+    await synced();
+    await user.click(screen.getByRole("button", { name: "Download data to this device" }));
+    expect(await screen.findByText("Shop till: data downloaded.")).toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "This device network" }));
+    await user.click(screen.getByRole("switch", { name: "Shop till network" }));
+    const sell = screen.getAllByRole("button", { name: "Sell" });
+    await user.click(sell[1]!);
+    await user.click(sell[0]!);
+    await user.click(screen.getByRole("switch", { name: "Shop till network" }));
+    await waitFor(() => expect(screen.getByTestId("lab-till-stock").textContent).toBe("9"));
+    await user.click(screen.getByRole("switch", { name: "This device network" }));
+    expect((await screen.findAllByText(/Only 9 in stock\./)).length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getByTestId("lab-me-stock").textContent).toBe("9"));
+  });
+
   it("finds a product by barcode on the Scan page and sells one", async () => {
     const user = await signIn("clerk");
     await synced();

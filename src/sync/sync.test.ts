@@ -244,6 +244,17 @@ describe("Replica (device)", () => {
     expect(olive(replica)).toMatchObject({ stock: 37, pending: false });
   });
 
+  it("syncOrThrow reports a failed sync to the caller instead of a silent success", async () => {
+    const { device } = world();
+    const { replica, transport } = device("a");
+    transport.online = false;
+    await expect(replica.syncOrThrow()).rejects.toThrow("No connection to the server.");
+    expect(replica.hasData).toBe(false);
+    transport.online = true;
+    await expect(replica.syncOrThrow()).resolves.toBeUndefined();
+    expect(replica.hasData).toBe(true);
+  });
+
   it("keeps queued work across a restart (persistence)", async () => {
     const { device } = world();
     const first = device("a");

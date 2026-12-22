@@ -109,19 +109,19 @@ Browser tests: `npm run build && npm run test:e2e` (uses the installed Microsoft
 
 ## Tests
 
-**65 Vitest tests** (`npm test`):
+**67 Vitest tests** (`npm test`):
 
 | Suite | Tests | What it covers |
 |---|--:|---|
-| `src/sync/sync.test.ts` | 24 | Inventory rules, barcode check digits, roles, the server engine (version conflicts, transfers, purchase-order workflow, closing locations, forged user ids ignored), and the device replica: **two devices overselling offline**, connection lost mid-sync, repeated pushes, offline purchase orders and transfers |
+| `src/sync/sync.test.ts` | 25 | Inventory rules, barcode check digits, roles, the server engine (version conflicts, transfers, purchase-order workflow, closing locations, forged user ids ignored), and the device replica: **two devices overselling offline**, connection lost mid-sync, repeated pushes, offline purchase orders and transfers |
 | `src/domain/analytics.test.ts` | 9 | Forecast, safety stock and suggested quantities, **stock-out days left out of the forecast**, opening stock worked back from movements, daily sales per shop, top sellers, stock value, reorder ranking, demo data consistency |
 | `src/auth/auth.test.ts` | 5 | Sign-in, session expiry, user management rules (no self-lockout, keep one administrator), sessions ended on deactivation |
 | `server/app.test.ts` | 7 |
 | `server/acceptance.test.ts` | 10 | Four devices against the real HTTP server and SQLite: offline sales and deliveries, simultaneous oversell from four devices, concurrent product edits, a push whose answer is lost, replayed requests, transfers racing a sale, one purchase order received on two devices, role and identity tampering, malformed operations mixed with valid ones, convergence of every device with the database, and recovery from a dead network and an expired session | Real HTTP server and SQLite: login, roles over HTTP, push and pull, body limits, JSON only, CORS allow-list, login rate limit |
 | `server/migration.test.ts` | 2 | Fresh database at schema version 2; a v1 database with data upgraded in place |
-| `src/web/App.test.tsx` | 8 | The app driven like a user: sign-in errors, a sale that syncs, offline sales and an oversell refused, barcode lookup, product creation with a bad barcode, reorder → purchase order → receipt, user management, the warning before signing out with unsynced changes, clerk restrictions |
+| `src/web/App.test.tsx` | 9 | The app driven like a user: sign-in errors, a failed sync reported as a failure, the two-device Sync lab with the refusal reason shown, a sale that syncs, offline sales and an oversell refused, barcode lookup, product creation with a bad barcode, reorder → purchase order → receipt, user management, the warning before signing out with unsynced changes, clerk restrictions |
 
-Coverage (`npm run test:coverage`) of domain, sync, auth and server code: 92.6% statements, 83.9% branches, 97.5% functions.
+Coverage (`npm run test:coverage`) of domain, sync, auth and server code: 92.6% statements, 83.3% branches, 97.9% functions.
 
 **10 Playwright browser tests** (`npm run test:e2e`, desktop 1280×800 and Pixel 7 mobile, 4 more skipped by design): the two-device offline scenario in the Sync lab, the app opening and recording a sale with the network switched off (service worker), mobile navigation, and an **axe-core WCAG 2.1 AA check of every page, an order, and the record dialog in light and dark themes**, plus a check that no page scrolls sideways.
 

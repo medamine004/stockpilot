@@ -348,6 +348,14 @@ export class Replica {
     this.commit();
   }
 
+  /** Sync for a button the user pressed: throws when the sync did not complete, so the interface never reports a false success. */
+  async syncOrThrow(): Promise<void> {
+    await this.sync();
+    if (this.status === "offline") throw new OfflineError(this.lastError || undefined);
+    if (this.status === "signed_out") throw new AuthError(this.lastError || undefined);
+    if (this.status === "error") throw new Error(this.lastError || "Sync failed.");
+  }
+
   private id(): string {
     return this.opts.newId().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 36);
   }

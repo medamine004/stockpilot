@@ -36,13 +36,13 @@ function Conflicts({ replica }: { replica: Replica }) {
 }
 
 export function SyncPage() {
-  const { replica, online, setOnline, syncNow, backend } = useSession();
+  const { replica, online, setOnline, backend } = useSession();
   const { run, busy } = useAction();
   return (
     <div className="page">
       <div className="page-head">
         <div><h1>Sync</h1><p className="muted">This device keeps a full copy of the data. Changes made here wait in the outbox until the server accepts or refuses them.</p></div>
-        <button className="btn primary" disabled={busy || replica.status === "syncing"} onClick={() => run(syncNow)}><Icon name="sync" />Sync now</button>
+        <button className="btn primary" disabled={busy || replica.status === "syncing"} onClick={() => run(() => replica.syncOrThrow())}><Icon name="sync" />Sync now</button>
       </div>
       <div className="grid cols-2">
         <section className="card">
@@ -117,7 +117,7 @@ function LabDevice({ title, icon, replica, online, setOnline }: {
         <span className="knob" aria-hidden="true" />{online ? "Online" : "Offline"}
       </button>
       {!replica.hasData ? (
-        <button className="btn" disabled={busy || !online} onClick={() => run(() => replica.sync(), `${title}: data downloaded.`)}>Download data to this device</button>
+        <button className="btn" disabled={busy || !online} onClick={() => run(() => replica.syncOrThrow(), `${title}: data downloaded.`)}>Download data to this device</button>
       ) : (
         <form className="grid" onSubmit={(e) => { e.preventDefault(); void run(() => replica.record({ productId, warehouseId: place, type: "issue", qty: Number(amount), note: "Sync lab" }), `${title}: sale saved${online ? "" : " offline"}.`); }}>
           <Select label="Product" name={`lab-${id}-product`} value={productId} onChange={setProduct} options={products.map((x) => ({ value: x.id, label: x.name }))} />
@@ -128,7 +128,7 @@ function LabDevice({ title, icon, replica, online, setOnline }: {
           {p && <p className="small">{title} shows <strong className="num" data-testid={`lab-${id}-stock`}>{qty(view.stock(p.id, place))}</strong> {p.unit} here</p>}
           <div className="row-actions">
             <button className="btn primary" disabled={busy}>Sell</button>
-            <button type="button" className="btn" disabled={busy || !online} onClick={() => run(() => replica.sync(), `${title} synced.`)}>Sync</button>
+            <button type="button" className="btn" disabled={busy || !online} onClick={() => run(() => replica.syncOrThrow(), `${title} synced.`)}>Sync</button>
           </div>
         </form>
       )}
