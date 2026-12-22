@@ -1,11 +1,11 @@
 {
   "name": "StockPilot",
   "short_name": "StockPilot",
-  "description": "Offline-first inventory",
+  "description": "Offline-first, multi-location inventory and purchasing",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#f6f5f2",
-  "theme_color": "#4338ca",
+  "background_color": "#f3f4f1",
+  "theme_color": "#1d2327",
   "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

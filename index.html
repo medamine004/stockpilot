@@ -2,14 +2,28 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>StockPilot · Offline-first inventory (demo)</title>
-    <meta name="description" content="Open-source offline-first inventory: devices record stock movements without a connection and sync later, with server-side conflict detection. React, TypeScript, Node.js, SQLite." />
-    <meta name="theme-color" content="#4338ca" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>StockPilot · Offline-first inventory for warehouses and shops</title>
+    <meta name="description" content="StockPilot: multi-location inventory, purchasing and reorder suggestions that keep working offline and sync safely. Open-source portfolio project built with React, TypeScript, Node.js and SQLite." />
+    <meta name="theme-color" content="#1d2327" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="StockPilot · Offline-first inventory" />
+    <meta property="og:description" content="Multi-location stock, purchase orders, barcode lookup and explainable reorder suggestions. Works offline; the server re-checks every change." />
+    <meta property="og:url" content="https://medamine004.github.io/stockpilot/" />
+    <meta property="og:image" content="https://medamine004.github.io/stockpilot/screenshots/dashboard.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <script>
+      try {
+        var t = localStorage.getItem("stockpilot-theme");
+        if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
   </head>
   <body>
+    <noscript>StockPilot needs JavaScript to run.</noscript>
     <div id="root"></div>
     <script type="module" src="/src/web/main.tsx"></script>
   </body>

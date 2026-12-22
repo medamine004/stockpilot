@@ -1,18 +1,25 @@
-// Server-side sync engine: applies device operations to the authoritative store.
+// Server-side sync engine: checks permissions, applies device operations to the authoritative store,
+// and appends every accepted change to a log that devices pull from.
 // Storage is behind an interface so the same logic runs on SQLite (server) and in memory (demo, tests).
-import { RuleError, stockLevels, validateMovement, validateProduct } from "../domain/inventory.ts";
-import type { Movement, Product } from "../domain/inventory.ts";
+import {
+  RuleError, stockKey, validateMovement, validateProduct, validatePurchaseOrder, validateSupplier, validateTransfer, validateWarehouse,
+} from "../domain/inventory.ts";
+import type { DraftOf, EntityType, Movement, Product, PurchaseOrder, RecordOf } from "../domain/inventory.ts";
+import { can } from "../domain/permissions.ts";
+import type { Action, Actor } from "../domain/permissions.ts";
 import type { Change, ChangeBody, Op, OpResult, PullResponse, PushRequest, PushResponse } from "./protocol.ts";
 
 export interface ServerStore {
-  getProduct(id: string): Product | undefined;
-  findProductBySku(sku: string): Product | undefined;
-  putProduct(p: Product): void;
+  getRecord<E extends EntityType>(entity: E, id: string): RecordOf<E> | undefined;
+  listRecords<E extends EntityType>(entity: E): RecordOf<E>[];
+  putRecord<E extends EntityType>(entity: E, record: RecordOf<E>): void;
   hasMovement(id: string): boolean;
-  /** Operation ids already applied: makes every retry safe, including product edits. */
+  /** Operation ids already applied: makes every retry safe, including record edits. */
   hasOp(opId: string): boolean;
   recordOp(opId: string): void;
-  stockOf(productId: string): number;
+  stockOf(productId: string, warehouseId: string): number;
+  /** Units held in a warehouse, all products together. */
+  warehouseUnits(warehouseId: string): number;
   addMovement(m: Movement): void;
   /** Appends to the change log and returns its sequence number. */
   log(change: ChangeBody): number;
@@ -20,8 +27,16 @@ export interface ServerStore {
   transaction<T>(fn: () => T): T;
 }
 
-const ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
+export const ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
 const PAGE = 500;
+
+const WRITE_ACTION: Record<EntityType, Action> = {
+  product: "product.write", supplier: "supplier.write", warehouse: "warehouse.write", purchaseOrder: "po.write",
+};
+
+function allow(actor: Actor, action: Action) {
+  if (!can(actor.role, action)) throw new RuleError("forbidden", "Your role does not allow this change.");
+}
 
 export class SyncEngine {
   private readonly store: ServerStore;
@@ -31,11 +46,11 @@ export class SyncEngine {
     this.now = now;
   }
 
-  push(req: PushRequest): PushResponse {
+  push(req: PushRequest, actor: Actor): PushResponse {
     if (!ID_RE.test(req.deviceId ?? "")) throw new RuleError("invalid_device", "Invalid device id.");
     if (!Array.isArray(req.ops) || req.ops.length > 200) throw new RuleError("invalid_ops", "Send between 0 and 200 operations.");
     // Each op is its own transaction: one rejected op must not block the rest of the queue.
-    return { results: req.ops.map((op) => this.applyOne(op, req.deviceId)) };
+    return { results: req.ops.map((op) => this.applyOne(op, req.deviceId, actor)) };
   }
 
   pull(since: number): PullResponse {
@@ -46,16 +61,20 @@ export class SyncEngine {
     return { changes: page, cursor: page.length ? page[page.length - 1]!.seq : from, more };
   }
 
-  private applyOne(op: Op, deviceId: string): OpResult {
+  private applyOne(op: Op, deviceId: string, actor: Actor): OpResult {
     const opId = typeof op?.opId === "string" ? op.opId : "?";
     try {
       return this.store.transaction(() => {
         if (!ID_RE.test(opId)) throw new RuleError("invalid_op", "Invalid operation id.");
         if (this.store.hasOp(opId)) return { opId, status: "duplicate" } as const;
         let result: OpResult;
-        if (op.kind === "movement") result = this.applyMovement(op, deviceId);
-        else if (op.kind === "product") result = this.applyProduct(op);
-        else throw new RuleError("invalid_op", "Unknown operation kind.");
+        switch (op.kind) {
+          case "movement": result = this.applyMovement(op, deviceId, actor); break;
+          case "transfer": result = this.applyTransfer(op, deviceId, actor); break;
+          case "upsert": result = this.applyUpsert(op, actor); break;
+          case "po": result = this.applyPo(op, deviceId, actor); break;
+          default: throw new RuleError("invalid_op", "Unknown operation kind.");
+        }
         if (result.status === "applied") this.store.recordOp(opId);
         return result;
       });
@@ -65,70 +84,220 @@ export class SyncEngine {
     }
   }
 
-  private applyMovement(op: Extract<Op, { kind: "movement" }>, deviceId: string): OpResult {
+  // ---- stock movements ---------------------------------------------------------
+
+  private movable(productId: string, warehouseId: string): Product {
+    const product = this.store.getRecord("product", productId);
+    if (!product) throw new RuleError("unknown_product", "This product does not exist on the server.");
+    if (!product.active) throw new RuleError("inactive_product", `"${product.name}" is archived.`);
+    const wh = this.store.getRecord("warehouse", warehouseId);
+    if (!wh) throw new RuleError("unknown_warehouse", "This warehouse does not exist on the server.");
+    if (!wh.active) throw new RuleError("inactive_warehouse", `${wh.name} is closed.`);
+    return product;
+  }
+
+  private add(m: Movement) {
+    this.store.addMovement(m);
+    this.store.log({ kind: "movement", movement: m });
+  }
+
+  private applyMovement(op: Extract<Op, { kind: "movement" }>, deviceId: string, actor: Actor): OpResult {
     const m = op.movement;
     if (!m || !ID_RE.test(m.id ?? "")) throw new RuleError("invalid_id", "Invalid movement id.");
     if (this.store.hasMovement(m.id)) return { opId: op.opId, status: "duplicate" };
-    const product = this.store.getProduct(m.productId);
-    if (!product) throw new RuleError("unknown_product", "This product does not exist on the server.");
-    // Re-validate against the authoritative stock: another device may have issued it meanwhile.
-    const { qty, note } = validateMovement(m, this.store.stockOf(m.productId));
-    const createdAt = isIsoDate(m.createdAt) ? m.createdAt : this.now().toISOString();
-    const stored: Movement = { id: m.id, productId: m.productId, type: m.type, qty, note, deviceId, createdAt };
-    this.store.addMovement(stored);
-    this.store.log({ kind: "movement", movement: stored });
+    if (m.type !== "receive" && m.type !== "issue" && m.type !== "adjust") throw new RuleError("invalid_type", "Unknown movement type.");
+    allow(actor, m.type === "receive" ? "stock.receive" : m.type === "issue" ? "stock.issue" : "stock.adjust");
+    this.movable(m.productId, m.warehouseId);
+    // Re-validate against the authoritative stock: another device may have sold it meanwhile.
+    const { qty, note } = validateMovement({ ...m, type: m.type }, this.store.stockOf(m.productId, m.warehouseId));
+    this.add({
+      id: m.id, productId: m.productId, warehouseId: m.warehouseId, type: m.type, qty, note, ref: "",
+      userId: actor.userId, deviceId, createdAt: this.when(m.createdAt),
+    });
     return { opId: op.opId, status: "applied" };
   }
 
-  private applyProduct(op: Extract<Op, { kind: "product" }>): OpResult {
-    const p = op.product;
-    if (!p || !ID_RE.test(p.id ?? "")) throw new RuleError("invalid_id", "Invalid product id.");
-    const clean = validateProduct(p);
-    const existing = this.store.getProduct(p.id);
-    const sameSku = this.store.findProductBySku(clean.sku);
-    if (sameSku && sameSku.id !== p.id) throw new RuleError("duplicate_sku", `SKU ${clean.sku} is already used by "${sameSku.name}".`);
+  private applyTransfer(op: Extract<Op, { kind: "transfer" }>, deviceId: string, actor: Actor): OpResult {
+    const t = op.transfer;
+    if (!t || !ID_RE.test(t.id ?? "") || t.id.length > 56) throw new RuleError("invalid_id", "Invalid transfer id.");
+    if (this.store.hasMovement(`${t.id}-out`)) return { opId: op.opId, status: "duplicate" };
+    allow(actor, "stock.transfer");
+    this.movable(t.productId, t.fromWarehouseId);
+    this.movable(t.productId, t.toWarehouseId);
+    const { qty, note } = validateTransfer(t, this.store.stockOf(t.productId, t.fromWarehouseId));
+    const base = { productId: t.productId, qty, note, ref: t.id, userId: actor.userId, deviceId, createdAt: this.when(t.createdAt) };
+    // Both halves in one transaction: stock is never "in transit" twice or lost.
+    this.add({ ...base, id: `${t.id}-out`, warehouseId: t.fromWarehouseId, type: "transfer_out" });
+    this.add({ ...base, id: `${t.id}-in`, warehouseId: t.toWarehouseId, type: "transfer_in" });
+    return { opId: op.opId, status: "applied" };
+  }
+
+  // ---- records -----------------------------------------------------------------
+
+  private applyUpsert(op: Extract<Op, { kind: "upsert" }>, actor: Actor): OpResult {
+    const entity = op.entity;
+    if (!WRITE_ACTION[entity]) throw new RuleError("invalid_op", "Unknown record type.");
+    allow(actor, WRITE_ACTION[entity]);
+    const id = op.record?.id;
+    if (!id || !ID_RE.test(id)) throw new RuleError("invalid_id", "Invalid record id.");
+    const existing = this.store.getRecord(entity, id);
     if (existing && existing.version !== op.baseVersion) {
-      throw new RuleError("version_conflict", `"${existing.name}" was changed on another device. Your edit was not applied; the latest version is shown.`);
+      throw new RuleError("version_conflict", `"${label(existing)}" was changed on another device. Your edit was not applied; the latest version is shown.`);
     }
-    if (!existing && op.baseVersion !== 0) throw new RuleError("unknown_product", "This product no longer exists on the server.");
-    const product: Product = { id: p.id, ...clean, version: (existing?.version ?? 0) + 1, updatedAt: this.now().toISOString() };
-    this.store.putProduct(product);
-    this.store.log({ kind: "product", product });
+    if (!existing && op.baseVersion !== 0) throw new RuleError("unknown_record", "This record no longer exists on the server.");
+    const meta = { id, version: (existing?.version ?? 0) + 1, updatedAt: this.now().toISOString() };
+    const record = this.build(op as { entity: EntityType; record: DraftOf<EntityType> }, existing, meta, actor);
+    this.store.putRecord(entity, record as never);
+    this.store.log({ kind: entity, record } as ChangeBody);
     return { opId: op.opId, status: "applied" };
+  }
+
+  private build(op: { entity: EntityType; record: DraftOf<EntityType> }, existing: RecordOf<EntityType> | undefined, meta: { id: string; version: number; updatedAt: string }, actor: Actor): RecordOf<EntityType> {
+    const others = <E extends EntityType>(e: E) => this.store.listRecords(e).filter((r) => r.id !== meta.id);
+    switch (op.entity) {
+      case "product": {
+        const clean = validateProduct(op.record as DraftOf<"product">);
+        const sku = others("product").find((p) => p.sku === clean.sku);
+        if (sku) throw new RuleError("duplicate_sku", `SKU ${clean.sku} is already used by "${sku.name}".`);
+        const bc = clean.barcode ? others("product").find((p) => p.barcode === clean.barcode) : undefined;
+        if (bc) throw new RuleError("duplicate_barcode", `Barcode ${clean.barcode} is already used by "${bc.name}".`);
+        if (clean.supplierId && !this.store.getRecord("supplier", clean.supplierId)) throw new RuleError("unknown_supplier", "This supplier does not exist on the server.");
+        return { ...clean, ...meta };
+      }
+      case "supplier":
+        return { ...validateSupplier(op.record as DraftOf<"supplier">), ...meta };
+      case "warehouse": {
+        const clean = validateWarehouse(op.record as DraftOf<"warehouse">);
+        const same = others("warehouse").find((w) => w.code === clean.code);
+        if (same) throw new RuleError("duplicate_code", `Code ${clean.code} is already used by ${same.name}.`);
+        if (existing && !clean.active && this.store.warehouseUnits(meta.id) > 0) {
+          throw new RuleError("warehouse_not_empty", "Move or adjust all stock out of this location before closing it.");
+        }
+        return { ...clean, ...meta };
+      }
+      case "purchaseOrder": {
+        const prev = existing as PurchaseOrder | undefined;
+        if (prev && prev.status !== "draft") throw new RuleError("po_locked", `${prev.number} is ${prev.status} and can no longer be edited.`);
+        const clean = validatePurchaseOrder(op.record as DraftOf<"purchaseOrder">);
+        if (!this.store.getRecord("supplier", clean.supplierId)) throw new RuleError("unknown_supplier", "This supplier does not exist on the server.");
+        if (!this.store.getRecord("warehouse", clean.warehouseId)) throw new RuleError("unknown_warehouse", "This warehouse does not exist on the server.");
+        for (const l of clean.lines) if (!this.store.getRecord("product", l.productId)) throw new RuleError("unknown_product", "A line's product does not exist on the server.");
+        const number = prev?.number ?? `PO-${String(this.store.listRecords("purchaseOrder").length + 1).padStart(4, "0")}`;
+        return {
+          ...clean, ...meta, number, status: "draft",
+          createdBy: prev?.createdBy ?? actor.userId, orderedAt: "", receivedAt: "",
+        };
+      }
+    }
+  }
+
+  // ---- purchase order workflow --------------------------------------------------
+
+  private applyPo(op: Extract<Op, { kind: "po" }>, deviceId: string, actor: Actor): OpResult {
+    const actions = { order: "po.order", cancel: "po.cancel", receive: "po.receive" } as const;
+    const action = actions[op.action];
+    if (!action) throw new RuleError("invalid_op", "Unknown purchase order action.");
+    allow(actor, action);
+    const po = this.store.getRecord("purchaseOrder", op.poId ?? "");
+    if (!po) throw new RuleError("unknown_record", "This purchase order does not exist on the server.");
+    if (po.version !== op.baseVersion) throw new RuleError("version_conflict", `${po.number} was changed on another device. Check it and try again.`);
+    const at = this.when(op.at);
+    const next: PurchaseOrder = { ...po, version: po.version + 1, updatedAt: this.now().toISOString() };
+    if (op.action === "order") {
+      if (po.status !== "draft") throw new RuleError("invalid_status", `${po.number} is already ${po.status}.`);
+      next.status = "ordered";
+      next.orderedAt = at;
+    } else if (op.action === "cancel") {
+      if (po.status !== "draft" && po.status !== "ordered") throw new RuleError("invalid_status", `${po.number} is ${po.status} and cannot be cancelled.`);
+      next.status = "cancelled";
+    } else {
+      if (po.status !== "ordered") throw new RuleError("invalid_status", po.status === "received" ? `${po.number} was already received.` : `${po.number} must be ordered before it is received.`);
+      po.lines.forEach((l, i) => {
+        this.movable(l.productId, po.warehouseId);
+        this.add({
+          id: `${po.id}-r${i}`, productId: l.productId, warehouseId: po.warehouseId, type: "receive", qty: l.qty,
+          note: `Received on ${po.number}`, ref: po.number, userId: actor.userId, deviceId, createdAt: at,
+        });
+      });
+      next.status = "received";
+      next.receivedAt = at;
+    }
+    this.store.putRecord("purchaseOrder", next);
+    this.store.log({ kind: "purchaseOrder", record: next });
+    return { opId: op.opId, status: "applied" };
+  }
+
+  /** Devices stamp offline work with their own clock; anything implausible falls back to the server's. */
+  private when(v: unknown): string {
+    if (typeof v === "string" && v.length <= 40) {
+      const t = Date.parse(v);
+      if (!Number.isNaN(t) && t <= this.now().getTime() + 5 * 60_000) return new Date(t).toISOString();
+    }
+    return this.now().toISOString();
   }
 }
 
-function isIsoDate(v: unknown): v is string {
-  return typeof v === "string" && v.length <= 40 && !Number.isNaN(Date.parse(v));
+function label(r: RecordOf<EntityType>): string {
+  return "number" in r ? r.number : r.name;
 }
+
+type Records = { [E in EntityType]: Map<string, RecordOf<E>> };
 
 /** In-memory ServerStore for the browser demo and tests. */
 export class MemoryServerStore implements ServerStore {
-  products = new Map<string, Product>();
+  records: Records = { product: new Map(), supplier: new Map(), warehouse: new Map(), purchaseOrder: new Map() };
   movements = new Map<string, Movement>();
+  stock = new Map<string, number>();
   ops = new Set<string>();
   changes: Change[] = [];
 
-  getProduct(id: string) { return this.products.get(id); }
-  findProductBySku(sku: string) { return [...this.products.values()].find((p) => p.sku === sku); }
-  putProduct(p: Product) { this.products.set(p.id, { ...p }); }
+  /** Rebuilds a store from its change log (how the demo restores itself from localStorage). */
+  static fromChanges(changes: Change[], ops: string[] = []): MemoryServerStore {
+    const s = new MemoryServerStore();
+    for (const c of changes) {
+      if (c.kind === "movement") s.addMovement(c.movement);
+      else s.putRecord(c.kind, c.record as never);
+    }
+    s.changes = [...changes];
+    s.ops = new Set(ops);
+    return s;
+  }
+
+  getRecord<E extends EntityType>(entity: E, id: string) { return this.records[entity].get(id) as RecordOf<E> | undefined; }
+  listRecords<E extends EntityType>(entity: E) { return [...this.records[entity].values()] as RecordOf<E>[]; }
+  putRecord<E extends EntityType>(entity: E, record: RecordOf<E>) { (this.records[entity] as Map<string, RecordOf<E>>).set(record.id, structuredClone(record)); }
   hasMovement(id: string) { return this.movements.has(id); }
   hasOp(opId: string) { return this.ops.has(opId); }
   recordOp(opId: string) { this.ops.add(opId); }
-  stockOf(productId: string) { return stockLevels([...this.movements.values()].filter((m) => m.productId === productId)).get(productId) ?? 0; }
-  addMovement(m: Movement) { this.movements.set(m.id, { ...m }); }
+  stockOf(productId: string, warehouseId: string) { return this.stock.get(stockKey(productId, warehouseId)) ?? 0; }
+  warehouseUnits(warehouseId: string) {
+    let n = 0;
+    for (const [k, v] of this.stock) if (k.endsWith(`|${warehouseId}`)) n += v;
+    return n;
+  }
+  addMovement(m: Movement) {
+    this.movements.set(m.id, { ...m });
+    const k = stockKey(m.productId, m.warehouseId);
+    this.stock.set(k, (this.stock.get(k) ?? 0) + (m.type === "issue" || m.type === "transfer_out" ? -m.qty : m.qty));
+  }
   log(change: ChangeBody): number {
     const seq = this.changes.length + 1;
-    this.changes.push({ ...change, seq } as Change);
+    this.changes.push({ ...structuredClone(change), seq });
     return seq;
   }
-  changesSince(seq: number, limit: number) { return this.changes.filter((c) => c.seq > seq).slice(0, limit); }
+  changesSince(seq: number, limit: number) {
+    // Sequence numbers are dense (1, 2, 3...), so the page starts at index `seq`.
+    return this.changes.slice(seq, seq + limit);
+  }
   transaction<T>(fn: () => T): T {
-    const snap = { p: new Map(this.products), m: new Map(this.movements), o: new Set(this.ops), c: this.changes.length };
+    const snap = {
+      r: Object.fromEntries(Object.entries(this.records).map(([k, v]) => [k, new Map(v as Map<string, unknown>)])) as unknown as Records,
+      m: new Map(this.movements), s: new Map(this.stock), o: new Set(this.ops), c: this.changes.length,
+    };
     try {
       return fn();
     } catch (e) {
-      this.products = snap.p; this.movements = snap.m; this.ops = snap.o; this.changes.length = snap.c;
+      this.records = snap.r; this.movements = snap.m; this.stock = snap.s; this.ops = snap.o; this.changes.length = snap.c;
       throw e;
     }
   }

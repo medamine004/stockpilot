@@ -1,5 +1,6 @@
+import type { Actor } from "../domain/permissions.ts";
 import type { SyncEngine } from "./engine.ts";
-import { OfflineError } from "./protocol.ts";
+import { AuthError, OfflineError } from "./protocol.ts";
 import type { PullResponse, PushRequest, PushResponse, Transport } from "./protocol.ts";
 
 /**
@@ -9,42 +10,49 @@ import type { PullResponse, PushRequest, PushResponse, Transport } from "./proto
 export class InProcessTransport implements Transport {
   online = true;
   private readonly engine: SyncEngine;
-  constructor(engine: SyncEngine) {
+  private readonly actor: () => Actor | null;
+  constructor(engine: SyncEngine, actor: () => Actor | null) {
     this.engine = engine;
+    this.actor = actor;
   }
-  private wire<T>(fn: () => T): Promise<T> {
+  private wire<T>(fn: (actor: Actor) => T): Promise<T> {
     if (!this.online) return Promise.reject(new OfflineError());
-    return Promise.resolve(JSON.parse(JSON.stringify(fn())) as T);
+    const actor = this.actor();
+    if (!actor) return Promise.reject(new AuthError());
+    return Promise.resolve(JSON.parse(JSON.stringify(fn(actor))) as T);
   }
   push(req: PushRequest): Promise<PushResponse> {
     const copy = JSON.parse(JSON.stringify(req)) as PushRequest;
-    return this.wire(() => this.engine.push(copy));
+    return this.wire((actor) => this.engine.push(copy, actor));
   }
   pull(since: number): Promise<PullResponse> {
     return this.wire(() => this.engine.pull(since));
   }
 }
 
-/** HTTP transport for the Node API. The device token is sent as a bearer token. */
+/** HTTP transport for the Node API. The session token is sent as a bearer token. */
 export class HttpTransport implements Transport {
   private readonly base: string;
-  private readonly token: string;
-  constructor(base: string, token: string) {
+  private readonly token: () => string | null;
+  constructor(base: string, token: () => string | null) {
     this.base = base.replace(/\/$/, "");
     this.token = token;
   }
   private async req<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const token = this.token();
+    if (!token) throw new AuthError();
     let res: Response;
     try {
       res = await fetch(this.base + path, {
         method,
-        headers: { Authorization: `Bearer ${this.token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+        headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
         body: body ? JSON.stringify(body) : undefined,
       });
     } catch {
       throw new OfflineError();
     }
     const data = (await res.json().catch(() => ({}))) as { error?: { message: string } };
+    if (res.status === 401) throw new AuthError(data.error?.message);
     if (!res.ok) throw new Error(data.error?.message ?? `Server error ${res.status}`);
     return data as T;
   }

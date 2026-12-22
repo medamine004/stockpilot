@@ -1,6 +1,6 @@
 // Service worker: lets the app open with no connection after the first visit.
 // Pages: network first, cached copy when offline. Hashed assets: cache first (they never change).
-const CACHE = "stockpilot-v1";
+const CACHE = "stockpilot-v2";
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["./", "./index.html", "./icon.svg", "./manifest.webmanifest"])).then(() => self.skipWaiting()));

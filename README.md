@@ -1,95 +1,141 @@
 # StockPilot
 
-Offline-first inventory for shops and small warehouses. Each device keeps its own copy of the catalogue and stock, records deliveries, sales and count corrections with no connection, and syncs when the network comes back. The server re-checks every movement, so two devices that both sold the last units while offline cannot push stock below zero: the second sale is rejected and shown to the user as a conflict.
+Inventory for a small business with a warehouse and shops: stock per location, transfers, suppliers and purchase orders, barcode lookup, reorder suggestions and analytics. Every device keeps working without a network and syncs when it comes back; the server re-checks every change, so two tills cannot sell the same last units.
 
 **Live demo:** https://medamine004.github.io/stockpilot/  
-The demo runs two simulated devices and the sync server in your browser, with fictional products. Switch both devices to "No signal", sell 6 boxes of dates on each (only 9 exist), then reconnect them.
+The demo runs entirely in your browser with a fictional company (Atlas Pantry), fictional products, suppliers and people, and 8 weeks of generated sales history. The sign-in page has one-click demo accounts for each role. Nothing is sent anywhere.
 
-| Both devices synced | Offline, sales queued | Reconnected: conflict caught | Mobile |
-|---|---|---|---|
-| ![Synced](docs/screenshots/1-synced.jpg) | ![Offline](docs/screenshots/2-offline.jpg) | ![Conflict](docs/screenshots/3-conflict.jpg) | ![Mobile](docs/screenshots/4-mobile.jpg) |
+![Dashboard](docs/screenshots/dashboard.png)
+
+| Products | Reorder plan | Demand forecast |
+|---|---|---|
+| ![Product list with stock status](docs/screenshots/products.png) | ![Reorder plan](docs/screenshots/reorder.png) | ![Forecast explained on a product page](docs/screenshots/product-forecast.png) |
+
+| Sync lab: two devices offline | Analytics | Dark theme |
+|---|---|---|
+| ![A sale refused after both devices sold offline](docs/screenshots/sync-lab.png) | ![Analytics](docs/screenshots/analytics.png) | ![Dashboard in dark theme](docs/screenshots/dashboard-dark.png) |
+
+| Mobile: dashboard | Mobile: scan | Purchasing |
+|---|---|---|
+| ![Mobile dashboard](docs/screenshots/mobile-dashboard.png) | ![Mobile scan page](docs/screenshots/mobile-scan.png) | ![Purchase orders](docs/screenshots/purchasing.png) |
 
 ## What it does
 
-- **Works without a connection.** Products, stock and every recorded movement are stored on the device. A service worker caches the app so it opens offline after the first visit.
-- **Queues changes in an outbox** and shows them immediately ("3 waiting to sync"), with local validation: a device cannot sell more than it believes is in stock.
-- **Syncs safely.** Operations carry IDs created on the device, so a retry after a dropped connection is recognised as a duplicate and never applied twice. Operations leave the outbox only after the device has pulled the server's state.
-- **Detects conflicts on the server:** overselling across devices (`insufficient_stock`), edits of a product that changed elsewhere (`version_conflict`, using version numbers), and duplicate SKUs. Rejected operations are listed on the device that sent them, which then shows the true server stock.
-- **Stock is never stored as a counter.** It is always the sum of movements, so there is a full history and no drift.
-- Low-stock and out-of-stock flags from each product's reorder level.
+- **Offline-first.** Each device holds a full copy of the data. Sales, receipts, transfers, corrections, product edits and purchase-order steps are queued on the device and pushed when the network returns. The interface marks every change that is "Not synced" yet.
+- **Server-side checks and conflicts.** The server applies each queued change only if it is still valid: enough stock at that location, record not edited by someone else since (version check), order still in the right status. Refused changes are shown on the device with the reason, and the device's figures return to the server's. Pushing the same batch twice applies it once.
+- **Several locations.** Stock is tracked per warehouse and shop. A transfer is one operation that creates both movement lines, so it is never half-applied. A location can only be closed when it is empty.
+- **Products and categories**, with SKU, unit, price, cost, reorder level, default supplier and an optional barcode (EAN/UPC check digit verified).
+- **Suppliers and purchase orders.** Draft → ordered → received (or cancelled). Receiving adds every line to stock at the delivery location, with the order number on each movement. Order numbers are assigned by the server, so two offline devices cannot create the same number.
+- **Barcode and SKU lookup.** With the camera where the browser offers the Barcode Detection API (for example Chrome on Android); everywhere, with a USB or Bluetooth scanner that types the code, or the keyboard. One tap sells one unit.
+- **Reorder suggestions** from a statistical forecast (below), with "Create draft" per supplier.
+- **Analytics.** Units sold per shop per day, sales value and gross margin, best day, top sellers, units by category and stock value by category, over 14, 30 or 56 days. Every chart has a table view.
+- **Roles**, enforced by the server: stock clerk (sales, receipts, transfers, receiving orders), stock manager (also corrections, products, suppliers, purchase orders), administrator (also locations and user accounts).
+- **Accounts.** Administrators create users, change roles, reset passwords and deactivate users; deactivating or changing a role ends that person's sessions.
+- Light and dark themes, mobile layout with a bottom navigation bar, keyboard navigation, and an app that opens without a network after the first visit (service worker).
+
+### The forecast is statistics, not AI
+
+For each product: simple exponential smoothing (α = 0.3) of daily sales over the last 8 weeks, skipping days when the product had no stock (otherwise a stock-out looks like falling demand). Target stock = expected sales over the supplier's lead time plus a 7-day review period, plus safety stock of 1.65 × the standard deviation of past one-day forecast errors × √days. Suggested order = target − stock − stock already on order. The product page shows each of these numbers and how it was obtained. It does not model promotions, holidays or seasons.
+
+## What it does not do
+
+- No real customers or production use; the demo data is generated.
+- No accounting, invoicing or point-of-sale integration. Sales are recorded by hand, by scanning, or as daily totals.
+- Purchase orders are received in full; partial deliveries and returns to suppliers are not supported.
+- Sales value and margin use today's price and cost, not the price at the time of each sale.
+- Orders are not sent to suppliers; "Place order" only changes the status.
+- In the browser demo, accounts and sessions live in the browser's storage with no real password protection. The Node server hashes passwords (below).
+- Not tested with large catalogues: each device downloads everything, which suits hundreds of products, not hundreds of thousands.
 
 ## Architecture
 
+```mermaid
+flowchart LR
+  subgraph Device["Each device (browser)"]
+    UI["React UI"] --> R["Replica: local copy + outbox<br/>(localStorage)"]
+  end
+  R -- "push: queued operations<br/>pull: changes since cursor" --> T{{"Transport"}}
+  T -- "demo: in the page" --> E
+  T -- "HTTP + bearer token" --> API["Node HTTP API<br/>auth, roles, rate limit"] --> E
+  E["SyncEngine<br/>validates every op, version checks,<br/>stock never below zero"] --> DB[("SQLite<br/>records, movements,<br/>applied ops, change log")]
 ```
-src/domain/      Inventory rules: validation, stock from movements, stock status.
-src/sync/
-  protocol.ts    Wire format: Op, OpResult, Change, PullResponse.
-  engine.ts      Server-side SyncEngine over a ServerStore interface (+ in-memory store).
-  replica.ts     Device-side Replica: local state, outbox, optimistic view, sync loop.
-  transports.ts  HttpTransport (real API) and InProcessTransport (demo, can be "offline").
-server/          Node.js API (node:http) with SQLite (node:sqlite) and device-token auth.
-src/web/         React UI: device panels, server view, demo wiring.
-public/sw.js     Service worker for the offline app shell.
-```
 
-The same `SyncEngine` runs in the Node server (with SQLite) and in the browser demo (in memory), so the demo exercises the real sync logic. More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **Domain** (`src/domain`): inventory rules and validation, permissions per role, forecast, analytics. Pure functions, shared by device and server.
+- **Sync** (`src/sync`): the operation protocol, the server-side `SyncEngine` (one transaction per operation, idempotent by operation id), and the device `Replica` (outbox, folding of repeated edits, optimistic view, conflict list).
+- **Auth** (`src/auth`): users and sessions behind a store interface, used by the server with SQLite and scrypt, and by the demo in memory.
+- **Server** (`server/`): `node:http` and `node:sqlite`, no framework. Schema versions migrate on start; a v1 database is upgraded in place.
+- **Web** (`src/web`): React 19 + TypeScript, no UI library; the same screens run against the in-page demo server or a real API.
 
-**Stack:** TypeScript, React 19, Vite, Node.js 22+ (`node:http`, `node:sqlite`, `node:crypto`), SQLite, Service Worker, Vitest, Testing Library, ESLint, GitHub Actions.
+More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-### Sync protocol
+### API
 
-| Method | Path | Body / query | Response |
-|---|---|---|---|
-| POST | `/api/v1/push` | `{ deviceId, ops: Op[] }` (max 200) | `{ results: [{ opId, status: applied \| duplicate \| rejected, code?, message? }] }` |
-| GET | `/api/v1/pull?since=<cursor>` | | `{ changes: Change[], cursor, more }` (pages of 500) |
-| GET | `/api/v1/health` | | `{ ok: true }` |
+All routes under `/api/v1`, JSON only, bearer token except login and health.
 
-Push and pull require `Authorization: Bearer <device token>`.
+| Method and path | Who | What |
+|---|---|---|
+| `GET /health` | anyone | Liveness check |
+| `POST /auth/login` | anyone | E-mail and password → session token (12 h). Limited to 10 attempts per 15 minutes per IP |
+| `POST /auth/logout`, `GET /auth/me` | signed in | End the session; current user |
+| `POST /push` | signed in | Up to 200 queued operations; each answered `applied`, `duplicate` or `rejected` with a reason |
+| `GET /pull?since=n` | signed in | Changes after cursor `n` |
+| `GET /users`, `POST /users`, `PATCH /users/:id` | administrator | List, create, update users |
 
 ## Run it
 
-Requires Node.js 22.18 or newer.
+Requires Node.js 22.18 or newer (the server's TypeScript runs natively, no build step).
 
 ```bash
 npm install
-npm test              # 23 tests
-npm run dev           # demo at http://localhost:5173
+npm test                 # unit, integration and UI tests (Vitest)
+npm run dev              # demo mode at http://localhost:5173
 ```
 
-With the real API:
+With the real API and database:
 
 ```bash
-# Generate a token and start the API on :8788
-export STOCKPILOT_TOKENS=$(node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))")
-npm run api
+# terminal 1: API on :8788; creates an administrator from these variables on first start (10+ character password)
+STOCKPILOT_ADMIN_EMAIL=you@example.com STOCKPILOT_ADMIN_PASSWORD='choose-a-long-password' npm run api
 
-# In another terminal: the UI as a real device (enter the same token when asked)
+# terminal 2: the UI using the API
 VITE_API_URL=http://localhost:8788 npm run dev
 ```
 
-Other settings: `STOCKPILOT_DB` (SQLite file), `PORT`, `STOCKPILOT_ORIGINS` (CORS allow-list). No secrets are stored in the repository.
+Other variables: `STOCKPILOT_DB` (SQLite file, default `stockpilot.db`), `PORT`, `STOCKPILOT_ORIGINS` (comma-separated CORS allow-list), `STOCKPILOT_ADMIN_NAME`. A fresh database starts with one location, "Main warehouse". No secrets are stored in the repository.
+
+To deploy: run `npm run api` behind a TLS-terminating reverse proxy on any host with Node 22.18+, back up the SQLite file, and build the UI with `VITE_API_URL` set to the API's public address (any static host works). The public demo on GitHub Pages does not use a server.
+
+Browser tests: `npm run build && npm run test:e2e` (uses the installed Microsoft Edge locally, Playwright's Chromium in CI).
 
 ## Tests
 
-| Suite | Count | Covers |
-|---|---|---|
-| `src/sync/sync.test.ts` | 16 | Rules; server idempotency, per-op rejection, version conflicts, duplicate SKUs, cursor paging; device offline queue, persistence across restart, **two offline devices overselling**, **connection lost between push and pull**, folded offline edits, stale edits |
-| `server/app.test.ts` | 5 | Real HTTP server + SQLite with three `Replica` clients over HTTP; token auth; refusing weak tokens; body and content-type validation |
-| `src/web/App.test.tsx` | 2 | The demo UI driven like a user, including the oversell scenario end to end |
+**55 Vitest tests** (`npm test`):
 
-Coverage of domain, sync and server code: 90% statements, 81% branches. CI runs lint, typecheck, tests, audit and build on every push, then deploys the demo.
+| Suite | Tests | What it covers |
+|---|--:|---|
+| `src/sync/sync.test.ts` | 24 | Inventory rules, barcode check digits, roles, the server engine (version conflicts, transfers, purchase-order workflow, closing locations, forged user ids ignored), and the device replica: **two devices overselling offline**, connection lost mid-sync, repeated pushes, offline purchase orders and transfers |
+| `src/domain/analytics.test.ts` | 9 | Forecast, safety stock and suggested quantities, **stock-out days left out of the forecast**, opening stock worked back from movements, daily sales per shop, top sellers, stock value, reorder ranking, demo data consistency |
+| `src/auth/auth.test.ts` | 5 | Sign-in, session expiry, user management rules (no self-lockout, keep one administrator), sessions ended on deactivation |
+| `server/app.test.ts` | 7 | Real HTTP server and SQLite: login, roles over HTTP, push and pull, body limits, JSON only, CORS allow-list, login rate limit |
+| `server/migration.test.ts` | 2 | Fresh database at schema version 2; a v1 database with data upgraded in place |
+| `src/web/App.test.tsx` | 8 | The app driven like a user: sign-in errors, a sale that syncs, offline sales and an oversell refused, barcode lookup, product creation with a bad barcode, reorder → purchase order → receipt, user management, the warning before signing out with unsynced changes, clerk restrictions |
 
-## Limits
+Coverage (`npm run test:coverage`) of domain, sync, auth and server code: 92.4% statements, 82.5% branches, 97.5% functions.
 
-- Device tokens are shared secrets per fleet, not per-user accounts. There are no roles or audit of who did what beyond the device id on each movement.
-- Product deletion, multiple locations and transfers between them are not implemented.
-- Device storage uses `localStorage` (simple and synchronous, about 5 MB). A large catalogue would need IndexedDB.
-- In the live (non-demo) mode the device token is kept in `localStorage`.
-- Not used in production by any business. The products in the demo are invented.
+**10 Playwright browser tests** (`npm run test:e2e`, desktop 1280×800 and Pixel 7 mobile, 4 more skipped by design): the two-device offline scenario in the Sync lab, the app opening and recording a sale with the network switched off (service worker), mobile navigation, and an **axe-core WCAG 2.1 AA check of every page, an order, and the record dialog in light and dark themes**, plus a check that no page scrolls sideways.
+
+CI runs lint, type checking, the Vitest suite, the dependency audit, the build and the browser tests, then deploys the demo.
+
+## Security notes
+
+- Passwords hashed with scrypt; session tokens are random 256-bit values stored only as SHA-256 hashes; sessions end after 12 hours, on sign-out, deactivation, password change or role change.
+- Roles checked by the server on every operation; the server stamps each movement with the signed-in user and ignores any user id sent by the device.
+- Login limited per IP (in memory; several server instances would need a shared store). Request bodies capped at 512 KB, at most 200 operations per push, ids and fields validated, JSON only, CORS allow-list, `Content-Security-Policy: default-src 'none'` and `nosniff` on API responses.
+- Before signing out with changes still on the device, the app warns that they would otherwise be sent under the next user's session and offers to sync first or discard them.
 
 ## How this was built
 
-This project was AI-generated under my direction. The code was written by an AI coding assistant (Claude, by Anthropic). I supervised the requirements, the architecture decisions, the testing and the review. Commits list me as author and maintainer, with Claude credited as co-author. Every number in this README comes from running the test suite.
+This project was AI-generated under my direction. The code was written by an AI coding assistant (Claude, by Anthropic). I supervised the requirements, the architecture decisions, the testing and the review. Commits list me as author and maintainer, with Claude credited as co-author. Every number in this README comes from running the test suites.
 
 ## License
 

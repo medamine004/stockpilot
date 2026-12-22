@@ -1,64 +1,173 @@
 // @vitest-environment jsdom
-// UI test of the demo: two devices go offline, both sell the last boxes, then reconnect.
-import { render, screen, waitFor, within } from "@testing-library/react";
+// UI tests: the real app, with the in-browser demo server (the same SyncEngine and AuthService as the
+// Node server), driven the way a person would use it.
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "./App.tsx";
-import { createDemo } from "./demo.ts";
 
-function storage() {
-  const m = new Map<string, string>();
-  return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  history.replaceState(null, "", "/");
+});
+afterEach(cleanup);
+
+function go(path: string) {
+  history.replaceState(null, "", "#" + path);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
 
-async function sell(user: ReturnType<typeof userEvent.setup>, panel: HTMLElement, product: RegExp, qty: string) {
-  const row = within(panel).getByText(product).closest("tr")!;
-  await user.click(within(row).getByRole("button", { name: "Record" }));
-  const form = within(panel).getByRole("form", { name: /Record a movement/ });
-  await user.clear(within(form).getByLabelText("Quantity"));
-  await user.type(within(form).getByLabelText("Quantity"), qty);
-  await user.click(within(form).getByRole("button", { name: "Save" }));
+const ACCOUNT = { admin: "Administrator", manager: "Stock manager", clerk: "Stock clerk" } as const;
+
+async function signIn(who: keyof typeof ACCOUNT) {
+  const user = userEvent.setup();
+  render(<App />);
+  go("/login");
+  await user.click(await screen.findByRole("button", { name: `Use the ${ACCOUNT[who]} account` }));
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ });
+  return user;
 }
 
-describe("StockPilot demo UI", () => {
-  it("downloads the catalogue on both devices", async () => {
-    render(<App world={createDemo(storage())} autoSyncMs={0} />);
-    const panels = screen.getAllByRole("region").filter((r) => /tablet|phone/.test(r.getAttribute("aria-label") ?? ""));
-    expect(panels).toHaveLength(2);
-    for (const p of panels) expect(await within(p).findByText("Olive oil 1 L")).toBeInTheDocument();
+const synced = () => screen.findByRole("link", { name: /Synced/ }, { timeout: 3000 });
+const stockCell = (name: string) => {
+  const row = screen.getByRole("link", { name }).closest("tr")!;
+  return within(row).getAllByRole("cell")[2]!.textContent;
+};
+
+describe("StockPilot app", () => {
+  it("shows the landing page with honest limits, and refuses a wrong password", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Stock you can trust");
+    expect(screen.getByText(/not machine learning/)).toBeInTheDocument();
+    go("/login");
+    await user.type(await screen.findByLabelText("E-mail"), "manager@stockpilot.demo");
+    await user.type(screen.getByLabelText("Password"), "wrong-password");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("E-mail or password is incorrect.");
   });
 
-  it("queues offline sales and flags the one the server cannot accept", async () => {
-    const user = userEvent.setup();
-    const s = storage();
-    render(<App world={createDemo(s)} autoSyncMs={0} />);
-    const tablet = screen.getByRole("region", { name: "Warehouse tablet" });
-    const phone = screen.getByRole("region", { name: "Shop phone" });
-    await within(tablet).findByText(/Deglet Nour dates/);
-    await within(phone).findByText(/Deglet Nour dates/);
+  it("lets a clerk record a sale, which syncs and lowers the stock", async () => {
+    const user = await signIn("clerk");
+    await synced();
+    go("/app/products");
+    await user.type(await screen.findByLabelText("Search"), "biscuits");
+    const before = Number(stockCell("Butter biscuits 300 g")!.replace(/\D/g, ""));
+    await user.click(screen.getByRole("link", { name: "Butter biscuits 300 g" }));
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument(); // clerks cannot edit products
+    expect(screen.queryByRole("button", { name: "Correction" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Sale" }));
+    const dialog = screen.getByRole("dialog", { name: "Record stock" });
+    await user.selectOptions(within(dialog).getByLabelText("Location"), "City shop");
+    await user.clear(within(dialog).getByLabelText("Quantity"));
+    await user.type(within(dialog).getByLabelText("Quantity"), "3");
+    await user.click(within(dialog).getByRole("button", { name: "Record sale" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Sale saved.");
+    await synced();
+    expect(screen.getByText(/in total/).parentElement).toHaveTextContent(String(before - 3));
+  });
 
-    await user.click(within(tablet).getByRole("switch"));
-    await user.click(within(phone).getByRole("switch"));
-    await sell(user, tablet, /Deglet Nour dates/, "6");
-    await sell(user, phone, /Deglet Nour dates/, "6");
-    expect(within(tablet).getByText(/waiting to sync/)).toBeInTheDocument();
-    expect(within(phone).getByText(/Deglet Nour dates/).closest("tr")!.querySelector(".num strong")).toHaveTextContent(/^3$/);
+  it("keeps working offline and refuses a sale larger than the stock on hand", async () => {
+    const user = await signIn("clerk");
+    await synced();
+    await user.click(screen.getByRole("switch", { name: /Online/ }));
+    go("/app/products/prod-009");
+    await user.click(await screen.findByRole("button", { name: "Sale" }));
+    const dialog = screen.getByRole("dialog", { name: "Record stock" });
+    await user.selectOptions(within(dialog).getByLabelText("Location"), "City shop");
+    await user.clear(within(dialog).getByLabelText("Quantity"));
+    await user.type(within(dialog).getByLabelText("Quantity"), "5000");
+    await user.click(within(dialog).getByRole("button", { name: "Record sale" }));
+    expect(await within(dialog).findByText(/Only \d+ in stock/)).toBeInTheDocument();
+    await user.clear(within(dialog).getByLabelText("Quantity"));
+    await user.type(within(dialog).getByLabelText("Quantity"), "2");
+    await user.click(within(dialog).getByRole("button", { name: "Record sale" }));
+    expect(await screen.findByRole("link", { name: /Offline · 1 waiting/ })).toBeInTheDocument();
+    expect(screen.getAllByText("Not synced").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("switch", { name: /Offline/ }));
+    await synced();
+    expect(screen.queryByText("Not synced")).not.toBeInTheDocument();
+  });
 
-    // Local validation still applies offline: 3 left on this device.
-    await sell(user, phone, /Deglet Nour dates/, "4");
-    expect(within(phone).getByRole("alert")).toHaveTextContent("Only 3 in stock.");
-    await user.click(within(phone).getByRole("button", { name: "Cancel" }));
+  it("finds a product by barcode on the Scan page and sells one", async () => {
+    const user = await signIn("clerk");
+    await synced();
+    go("/app/scan");
+    await user.type(await screen.findByLabelText("Barcode or SKU"), "2000000000091{Enter}");
+    expect(await screen.findByRole("heading", { name: "Butter biscuits 300 g" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Sell 1" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Sold 1 × Butter biscuits 300 g.");
+    await user.type(screen.getByLabelText("Barcode or SKU"), "1234{Enter}");
+    expect(await screen.findByText(/No product with code/)).toBeInTheDocument();
+  });
 
-    await user.click(within(tablet).getByRole("switch"));
-    await waitFor(() => expect(within(tablet).queryByText(/waiting to sync/)).toBeNull());
-    await user.click(within(phone).getByRole("switch"));
-    const alert = await within(phone).findByRole("alert");
-    expect(alert).toHaveTextContent("Not accepted by the server");
-    expect(alert).toHaveTextContent("Only 3 in stock.");
+  it("lets a manager create a product, rejecting an invalid barcode first", async () => {
+    const user = await signIn("manager");
+    go("/app/products");
+    await user.click(await screen.findByRole("button", { name: "New product" }));
+    const dialog = screen.getByRole("dialog", { name: "New product" });
+    await user.type(within(dialog).getByLabelText("Name"), "Sparkling water 1 L");
+    await user.type(within(dialog).getByLabelText(/SKU/), "SPK-1L");
+    await user.type(within(dialog).getByLabelText(/Barcode/), "2000000000099");
+    await user.click(within(dialog).getByRole("button", { name: "Create product" }));
+    expect(await within(dialog).findByText(/check digit/i)).toBeInTheDocument();
+    await user.clear(within(dialog).getByLabelText(/Barcode/));
+    await user.click(within(dialog).getByRole("button", { name: "Create product" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Sparkling water 1 L" })).toBeInTheDocument();
+    await synced();
+  });
 
-    const server = screen.getByRole("region", { name: "Server" });
-    expect(within(server).getByText(/Deglet Nour dates/).parentElement).toHaveTextContent("3");
-    // The demo server state was saved, so a reload keeps it.
-    expect(s.m.get("stockpilot-demo-server")).toContain("warehouse-tablet");
+  it("turns a reorder suggestion into a purchase order, places it and receives it into stock", async () => {
+    const user = await signIn("manager");
+    await synced();
+    go("/app/reorder");
+    const card = (await screen.findByRole("heading", { name: "Draft orders from these suggestions" })).closest("section")!;
+    const row = within(card).getByText("Blue Coast Beverages (demo)").closest("li")!;
+    await user.click(within(row).getByRole("button", { name: "Create draft" }));
+    expect(await screen.findByRole("heading", { level: 1, name: /New order|PO-\d{4}/ })).toBeInTheDocument();
+    await synced();
+    await user.click(screen.getByRole("button", { name: "Place order" }));
+    await user.click(within(screen.getByRole("dialog", { name: "Place this order?" })).getByRole("button", { name: "Place order" }));
+    await user.click(await screen.findByRole("button", { name: "Receive goods" }));
+    await user.click(within(screen.getByRole("dialog", { name: "Receive these goods?" })).getByRole("button", { name: "Receive goods" }));
+    await synced();
+    await waitFor(() => expect(screen.getAllByText("Received").length).toBeGreaterThan(0));
+    go("/app/products/prod-010");
+    expect((await screen.findByText(/in total/)).parentElement!.textContent).toMatch(/^[1-9]\d* box in total/);
+    expect(screen.getByText("In stock")).toBeInTheDocument();
+  });
+
+  it("lets only an administrator manage users, and warns before signing out with unsynced changes", async () => {
+    const user = await signIn("admin");
+    go("/app/settings");
+    await user.click(await screen.findByRole("button", { name: "New user" }));
+    const dialog = screen.getByRole("dialog", { name: "New user" });
+    await user.type(within(dialog).getByLabelText("Name"), "Sami Gharbi");
+    await user.type(within(dialog).getByLabelText("E-mail"), "sami@stockpilot.demo");
+    await user.type(within(dialog).getByLabelText("Password"), "short");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText(/at least 10 characters/)).toBeInTheDocument();
+    await user.clear(within(dialog).getByLabelText("Password"));
+    await user.type(within(dialog).getByLabelText("Password"), "a-long-demo-password");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Sami Gharbi")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("switch", { name: /Online/ }));
+    go("/app/scan");
+    await user.type(await screen.findByLabelText("Barcode or SKU"), "BIS-300{Enter}");
+    await user.click(await screen.findByRole("button", { name: "Sell 1" }));
+    go("/app/settings");
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(screen.getByRole("dialog", { name: "Changes not yet synced" })).toHaveTextContent("1 change is saved on this device");
+  });
+
+  it("hides administration from a clerk", async () => {
+    await signIn("clerk");
+    go("/app/settings");
+    expect(await screen.findByRole("heading", { name: "Locations" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Users" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New location" })).not.toBeInTheDocument();
   });
 });
